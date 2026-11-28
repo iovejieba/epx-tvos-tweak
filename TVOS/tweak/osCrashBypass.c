@@ -44,7 +44,14 @@ static void ocb_os_crash(const char *msg) {
 
 /* ---------------- B. method swizzle ---------------- */
 static id ocb_containerWithIdentifier(id self, SEL _cmd, id identifier, id options) {
-    const char *name = identifier ? [[identifier description] UTF8String] : "(nil)";
+    const char *name = "(nil)";
+    if (identifier) {
+        id desc = ((id (*)(id, SEL))objc_msgSend)(identifier, sel_registerName("description"));
+        if (desc) {
+            const char *u = ((const char *(*)(id, SEL))objc_msgSend)(desc, sel_registerName("UTF8String"));
+            if (u) name = u;
+        }
+    }
     LOG("PFCloudKitContainerProvider containerWithIdentifier:%s -> nil", name);
     return nil;
 }
