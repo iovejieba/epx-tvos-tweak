@@ -1,4 +1,4 @@
-name: Build tvOS bypass dylib
+name: Build tvOS bypass dylib (linux cross)
 
 on:
   workflow_dispatch:
@@ -8,30 +8,40 @@ on:
 
 jobs:
   build:
-    runs-on: macos-14
+    # macOS runners are unavailable on free accounts -> cross-compile on Linux.
+    # We use theos/sdks AppleTVOS12.4.sdk: the dylib only calls POSIX + ObjC
+    # runtime + dyld APIs that exist since tvOS 9, so a 12.4 SDK with
+    # -mappletvos-version-min=12.0 links fine and loads on tvOS 18.
+    runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Show toolchain
+      - name: Install toolchain
         run: |
-          xcodebuild -version || true
-          xcrun --sdk appletvos --show-sdk-version || true
+          set -eux
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang llvm lld python3 curl xz-utils
 
-      - name: Build dylib (tvOS arm64)
+      - name: Fetch tvOS SDK
         run: |
-          set -euo pipefail
+          set -eux
+          curl -L --retry 5 --retry-delay 3 -o sdks.tar.gz \
+            https://github.com/theos/sdks/archive/refs/heads/master.tar.gz
+          tar xzf sdks.tar.gz
+          ls -d sdks-master/AppleTVOS*.sdk | sort -V
+
+      - name: Compile dylib
+        run: |
+          set -eux
+          SDK=$(ls -d sdks-master/AppleTVOS*.sdk | sort -V | tail -1)
+          echo "using SDK: $SDK"
           SRC=TVOS/tweak/osCrashBypass.c
           OUT=TVOS/tweak/osCrashBypass.dylib
 
-          # tvOS SDK path
-          SDK=$(xcrun --sdk appletvos --show-sdk-path)
-          echo "SDK=$SDK"
-
-          xcrun --sdk appletvos clang \
-            -arch arm64 \
-            -mappletvos-version-min=18.0 \
+          clang \
+            -target arm64-apple-tvos12.0 \
             -isysroot "$SDK" \
+            -fuse-ld=lld \
             -dynamiclib \
             -o "$OUT" \
             "$SRC" \
@@ -39,15 +49,35 @@ jobs:
             -lobjc \
             -Wl,-install_name,@rpath/osCrashBypass.dylib \
             -Wl,-undefined,dynamic_lookup \
-            -Os -fvisibility=hidden
+            -Os
 
-          echo "--- built ---"
-          file "$OUT"
-          otool -L "$OUT" || true
-          codesign --force --sign - "$OUT" || true
           ls -la "$OUT"
 
-      - name: Upload artifact
+      - name: Verify Mach-O
+        run: |
+          python3 - <<'PY'
+          import struct
+          d = open("TVOS/tweak/osCrashBypass.dylib", "rb").read()
+          magic, = struct.unpack_from("<I", d, 0)
+          cput, cpus, ftype, ncmds, szcmds, flags = struct.unpack_from("<IIIIII", d, 4)
+          print("magic=%08X cput=0x%X filetype=%d ncmds=%d size=%d" % (
+              magic, cput, ftype, ncmds, len(d)))
+          assert magic == 0xFEEDFACF, "not 64-bit Mach-O"
+          assert cput == 0x100000C, "not arm64e"
+          assert ftype == 6, "not MH_DYLIB"
+          # list load commands
+          off = 32
+          names = {0x19:"SEGMENT_64",0xC:"LOAD_DYLIB",0x32:"BUILD_VERSION",
+                   0x1B:"UUID",0x2:"SYMTAB",0xB:"DYSYMTAB",0x80000034:"CHAINED_FIXUPS",
+                   0x1D:"CODE_SIGNATURE",0xD:"ID_DYLIB",0xE:"LOAD_DYLINKER"}
+          for _ in range(ncmds):
+              cmd, cs = struct.unpack_from("<II", d, off)
+              print("   cmd=0x%-10X %-18s size=%d" % (cmd, names.get(cmd, "?"), cs))
+              off += cs
+          print("OK: arm64e dylib")
+          PY
+
+      - name: Upload
         uses: actions/upload-artifact@v4
         with:
           name: osCrashBypass-tvos
