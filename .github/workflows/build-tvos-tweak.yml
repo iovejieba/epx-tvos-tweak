@@ -1,0 +1,55 @@
+name: Build tvOS bypass dylib
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'TVOS/tweak/**'
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version || true
+          xcrun --sdk appletvos --show-sdk-version || true
+
+      - name: Build dylib (tvOS arm64)
+        run: |
+          set -euo pipefail
+          SRC=TVOS/tweak/osCrashBypass.c
+          OUT=TVOS/tweak/osCrashBypass.dylib
+
+          # tvOS SDK path
+          SDK=$(xcrun --sdk appletvos --show-sdk-path)
+          echo "SDK=$SDK"
+
+          xcrun --sdk appletvos clang \
+            -arch arm64 \
+            -mappletvos-version-min=18.0 \
+            -isysroot "$SDK" \
+            -dynamiclib \
+            -o "$OUT" \
+            "$SRC" \
+            -framework Foundation \
+            -lobjc \
+            -Wl,-install_name,@rpath/osCrashBypass.dylib \
+            -Wl,-undefined,dynamic_lookup \
+            -Os -fvisibility=hidden
+
+          echo "--- built ---"
+          file "$OUT"
+          otool -L "$OUT" || true
+          codesign --force --sign - "$OUT" || true
+          ls -la "$OUT"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: osCrashBypass-tvos
+          path: TVOS/tweak/osCrashBypass.dylib
+          if-no-files-found: error

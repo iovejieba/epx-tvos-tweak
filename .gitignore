@@ -1,0 +1,11 @@
+# 只保留 tvOS tweak 工程
+*
+!.gitignore
+!.github/
+!.github/workflows/
+!.github/workflows/*.yml
+!TVOS/
+!TVOS/tweak/
+!TVOS/tweak/*.c
+!TVOS/tweak/*.py
+!README-tvos-tweak.md
